@@ -6,3 +6,48 @@ body {
   background-color: #f4f6f9;
   min-height: 100vh;
 }
+
+.navbar-brand {
+  letter-spacing: -0.01em;
+}
+
+.kpi-card {
+  border-left: 4px solid #0d6efd;
+  transition: transform 0.12s ease-in-out;
+}
+
+.kpi-card:hover {
+  transform: translateY(-2px);
+}
+
+.kpi-card.kpi-success {
+  border-left-color: #198754;
+}
+
+.kpi-card.kpi-warning {
+  border-left-color: #ffc107;
+}
+
+.kpi-card.kpi-info {
+  border-left-color: #0dcaf0;
+}
+
+.kpi-card.kpi-dark {
+  border-left-color: #212529;
+}
+
+.table th {
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #495057;
+}
+
+.chart-container {
+  position: relative;
+  height: 260px;
+}
+
+.nav-pills .nav-link.active {
+  font-weight: 600;
+}
