@@ -271,3 +271,111 @@ export const ExaminerSlotsView = {
     </div>
   `,
 };
+
+export const ExaminerCandidatesView = {
+  data() {
+    return { loading: true, submitting: false, candidates: [], active: null, statusFilter: "", scores: {}, remarks: "" };
+  },
+  computed: {
+    calculatedTotal() {
+      if (!this.active || !this.active.rubrics) return 0;
+      let total = 0;
+      for (const rubric of this.active.rubrics) {
+        total += Number(this.scores[rubric.id] || 0);
+      }
+      return total;
+    },
+  },
+  created() {
+    this.loadCandidates();
+  },
+  methods: {
+    statusBadge,
+    loadCandidates() {
+      return runWithFlag(this, "loading", async () => {
+        const query = this.statusFilter ? `?status=${encodeURIComponent(this.statusFilter)}` : "";
+        const data = await apiFetch(`/api/examiner/candidates${query}`);
+        this.candidates = data.candidates || [];
+      });
+    },
+    openEvaluation(candidate) {
+      this.active = candidate;
+      this.remarks = candidate.remarks || "";
+      this.scores = {};
+      for (const rubric of candidate.rubrics || []) {
+        this.scores[rubric.id] = 0;
+      }
+    },
+    async submitEvaluation() {
+      await runWithFlag(this, "submitting", async () => {
+        const scoreList = [];
+        for (const rubric of this.active.rubrics || []) {
+          scoreList.push({ rubric_id: rubric.id, marks_awarded: Number(this.scores[rubric.id] || 0) });
+        }
+
+        await apiFetch(`/api/examiner/evaluate/${this.active.booking_id}`, {
+          method: "POST",
+          body: { remarks: this.remarks, scores: scoreList },
+        });
+        notify("Evaluation saved.", "success");
+        this.active = null;
+        await this.loadCandidates();
+      });
+    },
+  },
+  template: `
+    <div>
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h3 class="fw-bold mb-0">Candidates</h3>
+        <select v-model="statusFilter" class="form-select form-select-sm" style="width:200px" @change="loadCandidates">
+          <option value="">All Statuses</option>
+          <option value="Booked">Pending</option>
+          <option value="Completed">Evaluated</option>
+        </select>
+      </div>
+
+      <div class="card border-0 shadow-sm">
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light">
+              <tr><th>Student</th><th>Examination</th><th>Slot</th><th>Status</th><th>Marks</th><th class="text-end">Action</th></tr>
+            </thead>
+            <tbody>
+              <tr v-if="loading"><td colspan="6" class="text-center py-4 text-muted">Loading...</td></tr>
+              <tr v-else-if="!candidates.length"><td colspan="6" class="text-center py-4 text-muted">No candidates found.</td></tr>
+              <tr v-else v-for="c in candidates" :key="c.booking_id">
+                <td><strong>{{ c.student_name }}</strong><div class="text-muted">{{ c.student_email }}</div></td>
+                <td>{{ c.examination_title }} <span class="badge text-bg-light border text-dark">{{ c.course_code }}</span></td>
+                <td>{{ c.slot_date }} ({{ c.start_time }}-{{ c.end_time }})</td>
+                <td><span class="badge" :class="statusBadge(c.booking_status)">{{ c.booking_status }}</span></td>
+                <td>{{ c.total_marks !== null ? c.total_marks + ' / ' + c.exam_max_marks : '-' }}</td>
+                <td class="text-end">
+                  <button v-if="c.booking_status === 'Booked'" class="btn btn-sm btn-primary" @click="openEvaluation(c)">Evaluate</button>
+                  <span v-else class="badge text-bg-light border text-dark">Evaluated</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div v-if="active" class="card border-primary shadow mt-4">
+        <div class="card-header bg-primary text-white d-flex justify-content-between">
+          <strong>Evaluate: {{ active.student_name }} ({{ active.examination_title }})</strong>
+          <button type="button" class="btn-close btn-close-white" @click="active = null"></button>
+        </div>
+        <div class="card-body">
+          <form @submit.prevent="submitEvaluation" class="row g-3 small">
+            <div v-for="r in active.rubrics" :key="r.id" class="col-md-6">
+              <label class="form-label fw-semibold">{{ r.criterion }} (Max: {{ r.max_marks }})</label>
+              <input v-model.number="scores[r.id]" type="number" step="0.5" min="0" :max="r.max_marks" class="form-control form-control-sm" required />
+            </div>
+            <div class="col-12"><strong>Total: {{ calculatedTotal }} / {{ active.exam_max_marks }}</strong></div>
+            <div class="col-12"><textarea v-model.trim="remarks" rows="2" class="form-control form-control-sm" placeholder="Remarks"></textarea></div>
+            <div class="col-12 text-end"><button type="submit" class="btn btn-success btn-sm" :disabled="submitting">Save Evaluation</button></div>
+          </form>
+        </div>
+      </div>
+    </div>
+  `,
+};

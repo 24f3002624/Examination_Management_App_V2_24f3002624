@@ -360,3 +360,136 @@ def cancel_booking(booking_id):
         pass
 
     return jsonify({"message": "Booking cancelled successfully."}), 200
+
+
+@student_bp.route("/results", methods=["GET"])
+@role_required("Student")
+def published_results():
+    student_id = g.current_user["id"]
+    with open_db() as conn:
+        eval_rows = conn.execute(
+            """
+            SELECT b.id AS booking_id, ev.id AS evaluation_id, ev.total_marks, ev.remarks, ev.evaluation_date,
+                   e.id AS examination_id, e.title AS examination_title, e.exam_type, e.max_marks, e.published_at,
+                   c.course_code, c.course_name, s.slot_date, s.start_time, s.end_time, examiner.name AS examiner_name
+            FROM evaluations ev
+            JOIN bookings b ON ev.booking_id = b.id
+            JOIN examination_slots s ON b.slot_id = s.id
+            JOIN examinations e ON s.examination_id = e.id
+            JOIN courses c ON e.course_id = c.id
+            JOIN users examiner ON ev.examiner_id = examiner.id
+            WHERE ev.student_id = ? AND b.status = 'Completed' AND e.results_published = 1
+            ORDER BY e.published_at DESC, s.slot_date DESC
+            """,
+            (student_id,),
+        ).fetchall()
+
+        results = []
+        for row in eval_rows:
+            item = dict(row)
+            score_rows = conn.execute(
+                """
+                SELECT er.criterion, er.max_marks, er.weightage, es.marks_awarded
+                FROM evaluation_scores es JOIN examination_rubrics er ON es.rubric_id = er.id
+                WHERE es.evaluation_id = ? ORDER BY er.id ASC
+                """,
+                (item["evaluation_id"],),
+            ).fetchall()
+            item["rubric_scores"] = [dict(sc) for sc in score_rows]
+            results.append(item)
+
+    return jsonify({"results": results}), 200
+
+
+@student_bp.route("/results/<int:booking_id>/scorecard", methods=["GET"])
+@role_required("Student")
+def download_scorecard(booking_id):
+    student_id = g.current_user["id"]
+    with open_db() as conn:
+        row = conn.execute(
+            """
+            SELECT b.id AS booking_id, ev.id AS evaluation_id, ev.total_marks, ev.remarks, ev.evaluation_date,
+                   e.title AS examination_title, e.exam_type, e.max_marks, e.published_at, e.results_published,
+                   c.course_code, c.course_name, s.slot_date, s.start_time, s.end_time,
+                   examiner.name AS examiner_name, stu.name AS student_name, stu.email AS student_email, stu.student_id_code
+            FROM bookings b
+            JOIN examination_slots s ON b.slot_id = s.id
+            JOIN examinations e ON s.examination_id = e.id
+            JOIN courses c ON e.course_id = c.id
+            JOIN users examiner ON s.examiner_id = examiner.id
+            JOIN users stu ON b.student_id = stu.id
+            JOIN evaluations ev ON b.id = ev.booking_id
+            WHERE b.id = ? AND b.student_id = ? AND b.status = 'Completed'
+            """,
+            (booking_id, student_id),
+        ).fetchone()
+        if not row:
+            return err("Evaluated examination record not found.", 404)
+        if row["results_published"] != 1:
+            return err("Scorecard is unavailable until results are published by Admin.", 403)
+
+        rubric_scores = conn.execute(
+            """
+            SELECT er.criterion, er.max_marks, es.marks_awarded
+            FROM evaluation_scores es JOIN examination_rubrics er ON es.rubric_id = er.id
+            WHERE es.evaluation_id = ? ORDER BY er.id ASC
+            """,
+            (row["evaluation_id"],),
+        ).fetchall()
+
+    pdf_bytes = render_scorecard_pdf(row, rubric_scores, student_id)
+    return send_file(io.BytesIO(pdf_bytes), mimetype="application/pdf", as_attachment=True, download_name=f"scorecard_booking_{booking_id}.pdf")
+
+
+@student_bp.route("/exports/history", methods=["POST"])
+@role_required("Student")
+def trigger_history_export():
+    from tasks import export_student_history_csv
+
+    student_id = g.current_user["id"]
+    task_id = uuid.uuid4().hex
+    with db_transaction() as conn:
+        conn.execute("INSERT INTO export_jobs (task_id, user_id, job_type, status) VALUES (?, ?, 'student_history_csv', 'Pending')", (task_id, student_id))
+
+    export_student_history_csv.apply_async(args=[student_id], task_id=task_id)
+    with open_db() as conn:
+        job_row = conn.execute("SELECT * FROM export_jobs WHERE task_id = ?", (task_id,)).fetchone()
+    return jsonify({"message": "Examination history CSV export queued.", "job": dict(job_row)}), 202
+
+
+@student_bp.route("/exports/<task_id>/status", methods=["GET"])
+@role_required("Student")
+def export_status(task_id):
+    with open_db() as conn:
+        job = conn.execute(
+            "SELECT task_id, job_type, status, file_path, error_message, created_at, completed_at FROM export_jobs WHERE task_id = ? AND user_id = ?",
+            (task_id, g.current_user["id"]),
+        ).fetchone()
+    if not job:
+        return err("Export job not found.", 404)
+
+    download_url = f"/api/student/exports/{job['task_id']}/download" if job["status"] == "Completed" else None
+    return jsonify({
+        "job": {
+            "task_id": job["task_id"],
+            "status": job["status"],
+            "error_message": job["error_message"],
+            "created_at": job["created_at"],
+            "completed_at": job["completed_at"],
+            "download_url": download_url,
+        }
+    }), 200
+
+
+@student_bp.route("/exports/<task_id>/download", methods=["GET"])
+@role_required("Student")
+def download_export(task_id):
+    student_id = g.current_user["id"]
+    with open_db() as conn:
+        job = conn.execute("SELECT * FROM export_jobs WHERE task_id = ? AND user_id = ?", (task_id, student_id)).fetchone()
+    if not job:
+        return err("Export job not found.", 404)
+    if job["status"] != "Completed" or not job["file_path"] or not os.path.exists(job["file_path"]):
+        return err("Export file is not ready yet.", 409)
+
+    return send_file(job["file_path"], mimetype="text/csv", as_attachment=True, download_name=f"examination_history_{student_id}.csv")

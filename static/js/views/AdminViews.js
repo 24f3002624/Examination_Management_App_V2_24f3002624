@@ -759,3 +759,200 @@ export const AdminRubricsView = {
     </div>
   `,
 };
+
+export const AdminSlotsView = {
+  data() {
+    return { loading: true, slots: [], examiners: [], q: "", statusFilter: "", reassignChoice: {} };
+  },
+  computed: {
+    activeExaminers() {
+      return this.examiners.filter((ex) => ex.is_active === 1);
+    },
+  },
+  created() {
+    this.loadSlots();
+  },
+  methods: {
+    statusBadge,
+    loadSlots() {
+      return runWithFlag(this, "loading", async () => {
+        const params = new URLSearchParams();
+        if (this.q) params.set("q", this.q);
+        if (this.statusFilter) params.set("status", this.statusFilter);
+
+        const [slotsData, examinersData] = await Promise.all([
+          apiFetch(`/api/admin/slots?${params}`),
+          apiFetch("/api/admin/examiners"),
+        ]);
+        this.slots = slotsData.slots || [];
+        this.examiners = examinersData.examiners || [];
+      });
+    },
+    async reassignSlot(slotId) {
+      const targetId = this.reassignChoice[slotId];
+      if (!targetId) {
+        notify("Select a target examiner first.", "warning");
+        return;
+      }
+      try {
+        const data = await apiFetch(`/api/admin/slots/${slotId}/reassign`, {
+          method: "POST",
+          body: { new_examiner_id: Number(targetId) },
+        });
+        notify(data.message, "success");
+        await this.loadSlots();
+      } catch (err) {
+        notify(err.message, "danger");
+      }
+    },
+  },
+  template: `
+    <div>
+      <h3 class="fw-bold mb-3">Slots</h3>
+      <div class="card border-0 shadow-sm mb-3">
+        <div class="card-body py-2">
+          <form class="row g-2" @submit.prevent="loadSlots">
+            <div class="col-md-5"><input v-model.trim="q" class="form-control form-control-sm" placeholder="Search slots..." /></div>
+            <div class="col-md-3">
+              <select v-model="statusFilter" class="form-select form-select-sm">
+                <option value="">All</option><option>Available</option><option>Full</option><option>Cancelled</option><option>Completed</option>
+              </select>
+            </div>
+            <div class="col-md-2"><button class="btn btn-sm btn-outline-primary w-100" type="submit">Filter</button></div>
+          </form>
+        </div>
+      </div>
+
+      <div class="card border-0 shadow-sm">
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light"><tr><th>Examination</th><th>Slot Time</th><th>Examiner</th><th>Seats</th><th>Status</th><th class="text-end">Reassign</th></tr></thead>
+            <tbody>
+              <tr v-if="loading"><td colspan="6" class="text-center py-4 text-muted">Loading...</td></tr>
+              <tr v-else-if="!slots.length"><td colspan="6" class="text-center py-4 text-muted">No slots found.</td></tr>
+              <tr v-else v-for="s in slots" :key="s.slot_id">
+                <td><strong>{{ s.exam_title }}</strong> <span class="badge text-bg-light border text-dark">{{ s.course_code }}</span></td>
+                <td>{{ s.slot_date }} ({{ s.start_time }}-{{ s.end_time }})</td>
+                <td>{{ s.examiner_name }}</td>
+                <td>{{ s.active_booked_count }} / {{ s.capacity }}</td>
+                <td><span class="badge" :class="statusBadge(s.slot_status)">{{ s.slot_status }}</span></td>
+                <td class="text-end">
+                  <div class="d-inline-flex gap-1">
+                    <select v-model="reassignChoice[s.slot_id]" class="form-select form-select-sm" style="width:160px">
+                      <option value="">Examiner...</option>
+                      <option v-for="ex in activeExaminers" :key="ex.id" :value="ex.id">{{ ex.name }}</option>
+                    </select>
+                    <button class="btn btn-sm btn-outline-primary" @click="reassignSlot(s.slot_id)">Apply</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  `,
+};
+
+export const AdminBookingsView = {
+  data() {
+    return { loading: true, bookings: [], q: "", statusFilter: "", rescheduleTarget: null, availableSlots: [], selectedNewSlotId: "" };
+  },
+  created() {
+    this.loadBookings();
+  },
+  methods: {
+    statusBadge,
+    loadBookings() {
+      return runWithFlag(this, "loading", async () => {
+        const params = new URLSearchParams();
+        if (this.q) params.set("q", this.q);
+        if (this.statusFilter) params.set("status", this.statusFilter);
+        const data = await apiFetch(`/api/admin/bookings?${params}`);
+        this.bookings = data.bookings || [];
+      });
+    },
+    async openReschedule(booking) {
+      this.rescheduleTarget = booking;
+      this.selectedNewSlotId = "";
+      try {
+        const data = await apiFetch(`/api/admin/bookings/${booking.booking_id}/available-slots`);
+        this.availableSlots = data.slots || [];
+      } catch (err) {
+        notify(err.message, "danger");
+      }
+    },
+    async confirmReschedule() {
+      if (!this.rescheduleTarget || !this.selectedNewSlotId) return;
+      try {
+        const data = await apiFetch(`/api/admin/bookings/${this.rescheduleTarget.booking_id}/reschedule`, {
+          method: "POST",
+          body: { new_slot_id: Number(this.selectedNewSlotId) },
+        });
+        notify(data.message, "success");
+        this.rescheduleTarget = null;
+        await this.loadBookings();
+      } catch (err) {
+        notify(err.message, "danger");
+      }
+    },
+  },
+  template: `
+    <div>
+      <h3 class="fw-bold mb-3">Bookings</h3>
+      <div class="card border-0 shadow-sm mb-3">
+        <div class="card-body py-2">
+          <form class="row g-2" @submit.prevent="loadBookings">
+            <div class="col-md-5"><input v-model.trim="q" class="form-control form-control-sm" placeholder="Search bookings..." /></div>
+            <div class="col-md-3">
+              <select v-model="statusFilter" class="form-select form-select-sm"><option value="">All</option><option>Booked</option><option>Completed</option><option>Cancelled</option></select>
+            </div>
+            <div class="col-md-2"><button class="btn btn-sm btn-outline-primary w-100" type="submit">Filter</button></div>
+          </form>
+        </div>
+      </div>
+
+      <div class="card border-0 shadow-sm">
+        <div class="table-responsive">
+          <table class="table table-hover align-middle mb-0 small">
+            <thead class="table-light"><tr><th>Student</th><th>Examination</th><th>Slot &amp; Examiner</th><th>Status</th><th>Marks</th><th class="text-end">Action</th></tr></thead>
+            <tbody>
+              <tr v-if="loading"><td colspan="6" class="text-center py-4 text-muted">Loading...</td></tr>
+              <tr v-else-if="!bookings.length"><td colspan="6" class="text-center py-4 text-muted">No bookings found.</td></tr>
+              <tr v-else v-for="b in bookings" :key="b.booking_id">
+                <td><strong>{{ b.student_name }}</strong><div class="text-muted">{{ b.student_email }}</div></td>
+                <td>{{ b.exam_title }} <span class="badge text-bg-light border text-dark">{{ b.course_code }}</span></td>
+                <td>{{ b.slot_date }} ({{ b.start_time }}-{{ b.end_time }})<div class="text-muted">{{ b.examiner_name }}</div></td>
+                <td><span class="badge" :class="statusBadge(b.booking_status)">{{ b.booking_status }}</span></td>
+                <td>{{ b.total_marks !== null ? b.total_marks : '-' }}</td>
+                <td class="text-end">
+                  <button v-if="b.booking_status === 'Booked'" class="btn btn-sm btn-outline-primary" @click="openReschedule(b)">Reschedule</button>
+                  <span v-else>-</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div v-if="rescheduleTarget" class="card border-primary shadow-sm mt-3">
+        <div class="card-body small">
+          <div class="d-flex justify-content-between mb-2">
+            <strong>Reschedule #{{ rescheduleTarget.booking_id }} ({{ rescheduleTarget.student_name }})</strong>
+            <button type="button" class="btn-close" @click="rescheduleTarget = null"></button>
+          </div>
+          <div v-if="!availableSlots.length" class="text-muted">No open alternative slots available.</div>
+          <div v-else class="d-flex gap-2">
+            <select v-model="selectedNewSlotId" class="form-select form-select-sm" style="max-width:420px">
+              <option value="">Select slot...</option>
+              <option v-for="s in availableSlots" :key="s.id" :value="s.id">
+                {{ s.slot_date }} {{ s.start_time }}-{{ s.end_time }} &middot; {{ s.examiner_name }} ({{ s.capacity - s.active_booked_count }} left)
+              </option>
+            </select>
+            <button class="btn btn-sm btn-primary" @click="confirmReschedule">Confirm</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `,
+};

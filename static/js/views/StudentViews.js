@@ -329,3 +329,58 @@ export const StudentBookingsView = {
     </div>
   `,
 };
+
+export const StudentResultsView = {
+  data() {
+    return { loading: true, results: [] };
+  },
+  created() {
+    runWithFlag(this, "loading", async () => {
+      const data = await apiFetch("/api/student/results");
+      this.results = data.results || [];
+    });
+  },
+  methods: {
+    async downloadScorecard(bookingId) {
+      try {
+        await downloadBlob(`/api/student/results/${bookingId}/scorecard`, `scorecard_${bookingId}.pdf`);
+      } catch (err) {
+        notify(err.message, "danger");
+      }
+    },
+  },
+  template: `
+    <div>
+      <h3 class="fw-bold mb-3">Published Results</h3>
+      <div v-if="loading" class="text-center py-4 text-muted">Loading...</div>
+      <div v-else-if="!results.length" class="card card-body text-center text-muted">No published results yet.</div>
+      <div v-else class="d-flex flex-column gap-3">
+        <div v-for="res in results" :key="res.booking_id" class="card border-0 shadow-sm">
+          <div class="card-body small">
+            <div class="d-flex justify-content-between align-items-start mb-2">
+              <div>
+                <span class="badge text-bg-light border text-dark me-1">{{ res.course_code }}</span>
+                <span class="badge text-bg-success">Published</span>
+                <h5 class="fw-bold mt-1 mb-0">{{ res.examination_title }}</h5>
+                <div class="text-muted">Examiner: {{ res.examiner_name }} &middot; {{ res.slot_date }}</div>
+              </div>
+              <div class="text-end">
+                <div class="fs-5 fw-bold text-success">{{ res.total_marks }} / {{ res.max_marks }}</div>
+                <button class="btn btn-sm btn-outline-primary mt-1" @click="downloadScorecard(res.booking_id)">Download PDF</button>
+              </div>
+            </div>
+            <table v-if="res.rubric_scores && res.rubric_scores.length" class="table table-sm table-bordered mb-2">
+              <thead class="table-light"><tr><th>Criterion</th><th>Weightage</th><th>Awarded</th><th>Max</th></tr></thead>
+              <tbody>
+                <tr v-for="s in res.rubric_scores" :key="s.criterion">
+                  <td>{{ s.criterion }}</td><td>{{ s.weightage }}%</td><td>{{ s.marks_awarded }}</td><td>{{ s.max_marks }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-if="res.remarks" class="bg-light rounded p-2"><strong>Remarks:</strong> {{ res.remarks }}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `,
+};

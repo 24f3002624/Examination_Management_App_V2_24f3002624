@@ -1,8 +1,8 @@
 import { homeRouteForRole, restoreSession, store } from "./api.js";
 import { HomeView, LoginView, ProfileView, RegisterView } from "./views/PublicViews.js";
-import { AdminCoursesView, AdminDashboardView, AdminExaminationsView, AdminExaminersView, AdminRubricsView, AdminStudentsView } from "./views/AdminViews.js";
-import { ExaminerDashboardView, ExaminerExamsView, ExaminerSlotsView } from "./views/ExaminerViews.js";
-import { StudentBookingsView, StudentDashboardView, StudentExamsView } from "./views/StudentViews.js";
+import { AdminBookingsView, AdminCoursesView, AdminDashboardView, AdminExaminationsView, AdminExaminersView, AdminRubricsView, AdminSlotsView, AdminStudentsView } from "./views/AdminViews.js";
+import { ExaminerDashboardView, ExaminerExamsView, ExaminerSlotsView, ExaminerCandidatesView } from "./views/ExaminerViews.js";
+import { StudentBookingsView, StudentDashboardView, StudentExamsView, StudentResultsView } from "./views/StudentViews.js";
 
 const { createRouter, createWebHistory } = window.VueRouter;
 
@@ -11,18 +11,22 @@ const routes = [
   { path: "/login", component: LoginView, meta: { guestOnly: true } },
   { path: "/register", component: RegisterView, meta: { guestOnly: true } },
   { path: "/profile", component: ProfileView, meta: { requiresAuth: true } },
+  { path: "/admin/bookings", component: AdminBookingsView, meta: { requiresAuth: true, role: "Admin" } },
   { path: "/admin/courses", component: AdminCoursesView, meta: { requiresAuth: true, role: "Admin" } },
   { path: "/admin", component: AdminDashboardView, meta: { requiresAuth: true, role: "Admin" } },
   { path: "/admin/examinations", component: AdminExaminationsView, meta: { requiresAuth: true, role: "Admin" } },
   { path: "/admin/examiners", component: AdminExaminersView, meta: { requiresAuth: true, role: "Admin" } },
   { path: "/admin/examinations/:id/rubrics", component: AdminRubricsView, meta: { requiresAuth: true, role: "Admin" } },
+  { path: "/admin/slots", component: AdminSlotsView, meta: { requiresAuth: true, role: "Admin" } },
   { path: "/admin/students", component: AdminStudentsView, meta: { requiresAuth: true, role: "Admin" } },
   { path: "/examiner", component: ExaminerDashboardView, meta: { requiresAuth: true, role: "Examiner" } },
   { path: "/examiner/examinations", component: ExaminerExamsView, meta: { requiresAuth: true, role: "Examiner" } },
   { path: "/examiner/slots", component: ExaminerSlotsView, meta: { requiresAuth: true, role: "Examiner" } },
+  { path: "/examiner/candidates", component: ExaminerCandidatesView, meta: { requiresAuth: true, role: "Examiner" } },
   { path: "/student/bookings", component: StudentBookingsView, meta: { requiresAuth: true, role: "Student" } },
   { path: "/student", component: StudentDashboardView, meta: { requiresAuth: true, role: "Student" } },
   { path: "/student/examinations", component: StudentExamsView, meta: { requiresAuth: true, role: "Student" } },
+  { path: "/student/results", component: StudentResultsView, meta: { requiresAuth: true, role: "Student" } },
   { path: "/:pathMatch(.*)*", redirect: "/" },
 ];
 

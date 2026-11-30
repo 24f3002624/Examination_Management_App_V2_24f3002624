@@ -336,3 +336,150 @@ def delete_slot(slot_id):
 
     invalidate_exam_caches()
     return jsonify({"message": "Examination slot deleted successfully."}), 200
+
+
+@examiner_bp.route("/candidates", methods=["GET"])
+@role_required("Examiner")
+def list_candidates():
+    examiner_id = g.current_user["id"]
+    exam_id = request.args.get("examination_id", "").strip()
+    status_filter = request.args.get("status", "").strip()
+
+    sql = """
+        SELECT b.id AS booking_id, b.status AS booking_status, b.booking_date,
+               u.id AS student_id, u.name AS student_name, u.email AS student_email, u.student_id_code,
+               e.id AS examination_id, e.title AS examination_title, e.exam_type,
+               e.max_marks AS exam_max_marks, e.results_published, c.course_code,
+               s.id AS slot_id, s.slot_date, s.start_time, s.end_time,
+               ev.id AS evaluation_id, ev.total_marks, ev.remarks, ev.evaluation_date, ev.status AS evaluation_status
+        FROM bookings b
+        JOIN users u ON b.student_id = u.id
+        JOIN examination_slots s ON b.slot_id = s.id
+        JOIN examinations e ON s.examination_id = e.id
+        JOIN courses c ON e.course_id = c.id
+        LEFT JOIN evaluations ev ON b.id = ev.booking_id
+        WHERE s.examiner_id = ? AND b.status IN ('Booked', 'Completed')
+    """
+    params = [examiner_id]
+    if exam_id.isdigit():
+        sql += " AND e.id = ?"
+        params.append(int(exam_id))
+    if status_filter in ("Booked", "Completed"):
+        sql += " AND b.status = ?"
+        params.append(status_filter)
+    sql += " ORDER BY s.slot_date ASC, s.start_time ASC, u.name ASC"
+
+    with open_db() as conn:
+        rows = conn.execute(sql, tuple(params)).fetchall()
+        rubrics_by_exam = {}
+        candidates = []
+
+        for row in rows:
+            candidate = dict(row)
+            current_exam_id = candidate["examination_id"]
+            if current_exam_id not in rubrics_by_exam:
+                rubric_rows = conn.execute("SELECT * FROM examination_rubrics WHERE examination_id = ? ORDER BY id ASC", (current_exam_id,)).fetchall()
+                rubrics_by_exam[current_exam_id] = [dict(r) for r in rubric_rows]
+            candidate["rubrics"] = rubrics_by_exam[current_exam_id]
+
+            if candidate["evaluation_id"]:
+                score_rows = conn.execute(
+                    """
+                    SELECT es.rubric_id, es.marks_awarded, er.criterion, er.max_marks
+                    FROM evaluation_scores es JOIN examination_rubrics er ON es.rubric_id = er.id
+                    WHERE es.evaluation_id = ? ORDER BY er.id ASC
+                    """,
+                    (candidate["evaluation_id"],),
+                ).fetchall()
+                candidate["rubric_scores"] = [dict(sc) for sc in score_rows]
+            else:
+                candidate["rubric_scores"] = []
+            candidates.append(candidate)
+
+    return jsonify({"candidates": candidates}), 200
+
+
+@examiner_bp.route("/evaluate/<int:booking_id>", methods=["POST"])
+@role_required("Examiner")
+def evaluate_candidate(booking_id):
+    examiner_id = g.current_user["id"]
+    data = request.get_json(silent=True) or {}
+    remarks = str(data.get("remarks", "")).strip()
+
+    with db_transaction() as conn:
+        booking = conn.execute(
+            """
+            SELECT b.id AS booking_id, b.student_id, b.status AS booking_status,
+                   s.examiner_id, e.id AS examination_id, e.results_published
+            FROM bookings b
+            JOIN examination_slots s ON b.slot_id = s.id
+            JOIN examinations e ON s.examination_id = e.id
+            WHERE b.id = ? AND s.examiner_id = ?
+            """,
+            (booking_id, examiner_id),
+        ).fetchone()
+        if not booking:
+            return err("Candidate not found in your assigned slots.", 404)
+        if booking["booking_status"] != "Booked":
+            return err("Only booked candidates can be evaluated.", 409)
+
+        rubrics = conn.execute(
+            "SELECT id, criterion, max_marks FROM examination_rubrics WHERE examination_id = ? ORDER BY id ASC",
+            (booking["examination_id"],),
+        ).fetchall()
+        if not rubrics:
+            return err("Examination rubrics must be configured before evaluating candidates.")
+
+        raw_scores = data.get("scores")
+        score_map = {}
+        if isinstance(raw_scores, dict):
+            for key, value in raw_scores.items():
+                score_map[str(key)] = value
+        elif isinstance(raw_scores, list):
+            for entry in raw_scores:
+                if isinstance(entry, dict) and "rubric_id" in entry:
+                    score_map[str(entry["rubric_id"])] = entry.get("marks_awarded")
+        else:
+            return err("Rubric scores are required for evaluation.")
+
+        parsed_scores = []
+        total_sum = 0.0
+        for rubric in rubrics:
+            rubric_key = str(rubric["id"])
+            if rubric_key not in score_map:
+                return err(f"Marks for rubric '{rubric['criterion']}' are required.")
+            try:
+                awarded = float(score_map[rubric_key])
+                if not math.isfinite(awarded) or awarded < 0 or awarded > float(rubric["max_marks"]):
+                    raise ValueError
+            except (TypeError, ValueError):
+                return err(f"Marks for '{rubric['criterion']}' must be between 0 and {rubric['max_marks']}.")
+            parsed_scores.append((rubric["id"], awarded))
+            total_sum += awarded
+
+        computed_total = round(total_sum, 2)
+        if "total_marks" in data and data["total_marks"] not in (None, ""):
+            try:
+                explicit_total = float(data["total_marks"])
+            except (TypeError, ValueError):
+                return err("Total marks must be a valid number.")
+            if abs(explicit_total - computed_total) > 0.01:
+                return err("Total marks must equal the sum of rubric scores.")
+
+        eval_status = "Published" if booking["results_published"] == 1 else "Submitted"
+        cur = conn.execute(
+            "INSERT INTO evaluations (booking_id, student_id, examiner_id, total_marks, remarks, status) VALUES (?, ?, ?, ?, ?, ?)",
+            (booking_id, booking["student_id"], examiner_id, computed_total, remarks, eval_status),
+        )
+        evaluation_id = cur.lastrowid
+
+        for rubric_id, marks_awarded in parsed_scores:
+            conn.execute("INSERT INTO evaluation_scores (evaluation_id, rubric_id, marks_awarded) VALUES (?, ?, ?)", (evaluation_id, rubric_id, marks_awarded))
+
+        conn.execute("UPDATE bookings SET status = 'Completed', marks = ?, remarks = ? WHERE id = ? AND status = 'Booked'", (computed_total, remarks, booking_id))
+
+    invalidate_exam_caches()
+    return jsonify({
+        "message": "Candidate evaluation submitted successfully.",
+        "evaluation": {"id": evaluation_id, "booking_id": booking_id, "total_marks": computed_total, "remarks": remarks, "status": eval_status},
+    }), 201

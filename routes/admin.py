@@ -874,3 +874,208 @@ def delete_rubric(rubric_id):
 
     invalidate_exam_caches()
     return jsonify({"message": "Rubric criterion deleted successfully."}), 200
+
+
+@admin_bp.route("/slots", methods=["GET"])
+@role_required("Admin")
+def list_slots():
+    search_query = request.args.get("q", "").strip()
+    status_filter = request.args.get("status", "").strip()
+    examination_id = request.args.get("examination_id", "").strip()
+
+    cache_key = make_cache_key("slots", "admin", search_query, status_filter, examination_id)
+    cached = get_cached_json(cache_key)
+    if cached is not None:
+        return cache_response(cached, "HIT", CACHE_TTL_SLOTS)
+
+    sql = """
+        SELECT s.id AS slot_id, s.examination_id, s.examiner_id, s.slot_date, s.start_time, s.end_time,
+               s.capacity, s.status AS slot_status, s.meeting_link, e.title AS exam_title, e.status AS exam_status,
+               c.course_code, c.course_name, u.name AS examiner_name, u.email AS examiner_email,
+               (SELECT COUNT(*) FROM bookings b WHERE b.slot_id = s.id AND b.status = 'Booked') AS active_booked_count,
+               (SELECT COUNT(*) FROM bookings b WHERE b.slot_id = s.id AND b.status = 'Completed') AS completed_eval_count
+        FROM examination_slots s JOIN examinations e ON s.examination_id = e.id JOIN courses c ON e.course_id = c.id JOIN users u ON s.examiner_id = u.id
+        WHERE 1=1
+    """
+    params = []
+    if search_query:
+        like = f"%{search_query}%"
+        sql += " AND (e.title LIKE ? OR c.course_code LIKE ? OR c.course_name LIKE ? OR u.name LIKE ? OR s.slot_date LIKE ?)"
+        params.extend([like, like, like, like, like])
+    if status_filter in ("Available", "Full", "Cancelled", "Completed"):
+        sql += " AND s.status = ?"
+        params.append(status_filter)
+    if examination_id.isdigit():
+        sql += " AND s.examination_id = ?"
+        params.append(int(examination_id))
+    sql += " ORDER BY s.slot_date DESC, s.start_time DESC"
+
+    with open_db() as conn:
+        rows = conn.execute(sql, tuple(params)).fetchall()
+
+    slots = []
+    for row in rows:
+        slot = dict(row)
+        slot["available_seats"] = max(0, int(slot["capacity"]) - int(slot["active_booked_count"]))
+        slots.append(slot)
+
+    payload = {"slots": slots}
+    set_cached_json(cache_key, payload, CACHE_TTL_SLOTS)
+    return cache_response(payload, "MISS", CACHE_TTL_SLOTS)
+
+
+@admin_bp.route("/slots/<int:slot_id>/reassign", methods=["POST"])
+@role_required("Admin")
+def reassign_slot_examiner(slot_id):
+    new_examiner_id = parse_int((request.get_json(silent=True) or {}).get("new_examiner_id"))
+    if new_examiner_id is None:
+        return err("Please select a valid examiner.")
+
+    with db_transaction() as conn:
+        slot = conn.execute("SELECT * FROM examination_slots WHERE id = ?", (slot_id,)).fetchone()
+        if not slot:
+            return err("Examination slot not found.", 404)
+        if new_examiner_id == slot["examiner_id"]:
+            return err("Selected examiner is already assigned to this slot.")
+        if conn.execute("SELECT COUNT(*) FROM bookings WHERE slot_id = ? AND status = 'Completed'", (slot_id,)).fetchone()[0] > 0:
+            return err("Cannot reassign examiner for a slot with completed evaluations.", 409)
+
+        target = conn.execute("SELECT id, name, role, is_active FROM users WHERE id = ?", (new_examiner_id,)).fetchone()
+        if not target or target["role"] != "Examiner" or target["is_active"] != 1:
+            return err("Target examiner must be an active Examiner.")
+        if conn.execute(
+            "SELECT id FROM examination_slots WHERE examiner_id = ? AND slot_date = ? AND status != 'Cancelled' AND start_time < ? AND end_time > ? AND id != ? LIMIT 1",
+            (new_examiner_id, slot["slot_date"], slot["end_time"], slot["start_time"], slot_id),
+        ).fetchone():
+            return err("Target examiner already has an overlapping slot at this time.", 409)
+        conn.execute("UPDATE examination_slots SET examiner_id = ? WHERE id = ?", (new_examiner_id, slot_id))
+
+    invalidate_exam_caches()
+    return jsonify({"message": f"Slot examiner reassigned to {target['name']}."}), 200
+
+
+@admin_bp.route("/bookings", methods=["GET"])
+@role_required("Admin")
+def list_bookings():
+    search_query = request.args.get("q", "").strip()
+    status_filter = request.args.get("status", "").strip()
+    examination_id = request.args.get("examination_id", "").strip()
+
+    sql = """
+        SELECT b.id AS booking_id, b.status AS booking_status, b.booking_date,
+               student.id AS student_id, student.name AS student_name, student.email AS student_email, student.student_id_code,
+               e.id AS examination_id, e.title AS exam_title, c.course_code, c.course_name,
+               s.id AS slot_id, s.slot_date, s.start_time, s.end_time,
+               examiner.id AS examiner_id, examiner.name AS examiner_name, ev.total_marks, ev.remarks
+        FROM bookings b JOIN users AS student ON b.student_id = student.id JOIN examination_slots s ON b.slot_id = s.id
+        JOIN examinations e ON s.examination_id = e.id JOIN courses c ON e.course_id = c.id
+        JOIN users AS examiner ON s.examiner_id = examiner.id LEFT JOIN evaluations ev ON b.id = ev.booking_id
+        WHERE 1=1
+    """
+    params = []
+    if search_query:
+        like = f"%{search_query}%"
+        if search_query.isdigit():
+            sql += " AND (b.id = ? OR student.name LIKE ? OR student.email LIKE ? OR e.title LIKE ? OR examiner.name LIKE ?)"
+            params.extend([int(search_query), like, like, like, like])
+        else:
+            sql += " AND (student.name LIKE ? OR student.email LIKE ? OR e.title LIKE ? OR examiner.name LIKE ?)"
+            params.extend([like, like, like, like])
+    if status_filter in ("Booked", "Cancelled", "Completed"):
+        sql += " AND b.status = ?"
+        params.append(status_filter)
+    if examination_id.isdigit():
+        sql += " AND e.id = ?"
+        params.append(int(examination_id))
+    sql += " ORDER BY b.id DESC"
+
+    with open_db() as conn:
+        rows = conn.execute(sql, tuple(params)).fetchall()
+    return jsonify({"bookings": [dict(row) for row in rows]}), 200
+
+
+@admin_bp.route("/bookings/<int:booking_id>/available-slots", methods=["GET"])
+@role_required("Admin")
+def reschedule_options(booking_id):
+    today = date.today().isoformat()
+    now_time = datetime.now().strftime("%H:%M")
+
+    with open_db() as conn:
+        booking = conn.execute(
+            "SELECT b.id, b.slot_id, s.examination_id FROM bookings b JOIN examination_slots s ON b.slot_id = s.id WHERE b.id = ?",
+            (booking_id,),
+        ).fetchone()
+        if not booking:
+            return err("Booking not found.", 404)
+
+        slot_rows = conn.execute(
+            """
+            SELECT s.id, s.slot_date, s.start_time, s.end_time, s.capacity, u.name AS examiner_name,
+                   (SELECT COUNT(*) FROM bookings b2 WHERE b2.slot_id = s.id AND b2.status = 'Booked') AS active_booked_count
+            FROM examination_slots s JOIN users u ON s.examiner_id = u.id JOIN examinations e ON s.examination_id = e.id
+            WHERE s.examination_id = ? AND s.id != ? AND s.status = 'Available' AND e.status = 'Booking Open'
+              AND (s.slot_date > ? OR (s.slot_date = ? AND s.start_time > ?))
+              AND s.capacity > (SELECT COUNT(*) FROM bookings b2 WHERE b2.slot_id = s.id AND b2.status = 'Booked')
+            ORDER BY s.slot_date ASC, s.start_time ASC
+            """,
+            (booking["examination_id"], booking["slot_id"], today, today, now_time),
+        ).fetchall()
+
+    return jsonify({"slots": [dict(row) for row in slot_rows]}), 200
+
+
+@admin_bp.route("/bookings/<int:booking_id>/reschedule", methods=["POST"])
+@role_required("Admin")
+def reschedule_booking(booking_id):
+    new_slot_id = parse_int((request.get_json(silent=True) or {}).get("new_slot_id"))
+    if new_slot_id is None:
+        return err("Please select a valid destination slot.")
+
+    today = date.today().isoformat()
+    current_time = datetime.now().strftime("%H:%M")
+
+    with db_transaction() as conn:
+        cur_booking = conn.execute("SELECT b.*, s.examination_id FROM bookings b JOIN examination_slots s ON b.slot_id = s.id WHERE b.id = ?", (booking_id,)).fetchone()
+        if not cur_booking or cur_booking["status"] != "Booked":
+            return err("Only active Booked records can be rescheduled.")
+        if new_slot_id == cur_booking["slot_id"]:
+            return err("Destination slot cannot be the same as the current slot.")
+
+        dest_slot = conn.execute("SELECT s.*, e.status AS exam_status FROM examination_slots s JOIN examinations e ON s.examination_id = e.id WHERE s.id = ?", (new_slot_id,)).fetchone()
+        if not dest_slot:
+            return err("Destination slot not found.", 404)
+        if dest_slot["examination_id"] != cur_booking["examination_id"]:
+            return err("Destination slot belongs to a different examination.")
+        if dest_slot["exam_status"] != "Booking Open":
+            return err("Destination examination is not open for bookings.")
+        if dest_slot["status"] != "Available":
+            return err("Destination slot is not available.")
+        if dest_slot["slot_date"] < today or (dest_slot["slot_date"] == today and dest_slot["start_time"] <= current_time):
+            return err("Cannot reschedule to a past or expired slot.")
+
+        dest_booked = conn.execute("SELECT COUNT(*) FROM bookings WHERE slot_id = ? AND status = 'Booked'", (new_slot_id,)).fetchone()[0]
+        if dest_booked >= dest_slot["capacity"]:
+            conn.execute("UPDATE examination_slots SET status = 'Full' WHERE id = ?", (new_slot_id,))
+            conn.commit()
+            return err("Destination slot is already full.", 409)
+
+        old_slot_id = cur_booking["slot_id"]
+        previous_dest = conn.execute("SELECT id FROM bookings WHERE student_id = ? AND slot_id = ?", (cur_booking["student_id"], new_slot_id)).fetchone()
+        if previous_dest:
+            conn.execute("UPDATE bookings SET status = 'Cancelled' WHERE id = ?", (booking_id,))
+            conn.execute("UPDATE bookings SET status = 'Booked', marks = NULL, remarks = NULL WHERE id = ?", (previous_dest["id"],))
+        else:
+            conn.execute("UPDATE bookings SET slot_id = ? WHERE id = ?", (new_slot_id, booking_id))
+
+        old_slot = conn.execute(
+            "SELECT s.status, s.capacity, e.status AS exam_status FROM examination_slots s JOIN examinations e ON s.examination_id = e.id WHERE s.id = ?",
+            (old_slot_id,),
+        ).fetchone()
+        if old_slot and old_slot["status"] == "Full" and old_slot["exam_status"] == "Booking Open":
+            if conn.execute("SELECT COUNT(*) FROM bookings WHERE slot_id = ? AND status = 'Booked'", (old_slot_id,)).fetchone()[0] < old_slot["capacity"]:
+                conn.execute("UPDATE examination_slots SET status = 'Available' WHERE id = ? AND status = 'Full'", (old_slot_id,))
+        if dest_booked + 1 >= dest_slot["capacity"]:
+            conn.execute("UPDATE examination_slots SET status = 'Full' WHERE id = ? AND status = 'Available'", (new_slot_id,))
+
+    invalidate_exam_caches()
+    return jsonify({"message": "Booking rescheduled successfully."}), 200
