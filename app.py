@@ -4,6 +4,7 @@ from cache import CACHE_TTL_EXAMS, cache_response, get_cache_stats, get_cached_j
 from config import Config
 from database import open_db
 from init_db import initialize_database
+from routes.admin import admin_bp
 from routes.auth import auth_bp
 
 
@@ -16,6 +17,7 @@ def create_app(init_db=True):
         initialize_database()
 
     app.register_blueprint(auth_bp)
+    app.register_blueprint(admin_bp)
 
     @app.route("/")
     def index():

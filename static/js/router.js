@@ -1,5 +1,6 @@
 import { homeRouteForRole, restoreSession, store } from "./api.js";
 import { HomeView, LoginView, ProfileView, RegisterView } from "./views/PublicViews.js";
+import { AdminCoursesView, AdminDashboardView, AdminExaminationsView, AdminExaminersView, AdminRubricsView, AdminStudentsView } from "./views/AdminViews.js";
 
 const { createRouter, createWebHistory } = window.VueRouter;
 
@@ -8,6 +9,12 @@ const routes = [
   { path: "/login", component: LoginView, meta: { guestOnly: true } },
   { path: "/register", component: RegisterView, meta: { guestOnly: true } },
   { path: "/profile", component: ProfileView, meta: { requiresAuth: true } },
+  { path: "/admin/courses", component: AdminCoursesView, meta: { requiresAuth: true, role: "Admin" } },
+  { path: "/admin", component: AdminDashboardView, meta: { requiresAuth: true, role: "Admin" } },
+  { path: "/admin/examinations", component: AdminExaminationsView, meta: { requiresAuth: true, role: "Admin" } },
+  { path: "/admin/examiners", component: AdminExaminersView, meta: { requiresAuth: true, role: "Admin" } },
+  { path: "/admin/examinations/:id/rubrics", component: AdminRubricsView, meta: { requiresAuth: true, role: "Admin" } },
+  { path: "/admin/students", component: AdminStudentsView, meta: { requiresAuth: true, role: "Admin" } },
   { path: "/:pathMatch(.*)*", redirect: "/" },
 ];
 
