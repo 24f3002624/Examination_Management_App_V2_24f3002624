@@ -6,6 +6,7 @@ from database import open_db
 from init_db import initialize_database
 from routes.admin import admin_bp
 from routes.auth import auth_bp
+from routes.examiner import examiner_bp
 
 
 def create_app(init_db=True):
@@ -18,6 +19,7 @@ def create_app(init_db=True):
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
+    app.register_blueprint(examiner_bp)
 
     @app.route("/")
     def index():
