@@ -956,3 +956,122 @@ export const AdminBookingsView = {
     </div>
   `,
 };
+
+export const AdminReportsView = {
+  data() {
+    return { loading: true, month: new Date().toISOString().slice(0, 7), examinations: [], examiners: [], notifications: [], htmlPreview: "" };
+  },
+  created() {
+    this.loadReports();
+  },
+  methods: {
+    statusBadge,
+    loadReports() {
+      return runWithFlag(this, "loading", async () => {
+        const query = this.month ? `?month=${encodeURIComponent(this.month)}` : "";
+        const [reportsData, notifsData] = await Promise.all([
+          apiFetch(`/api/admin/reports${query}`),
+          apiFetch("/api/admin/notifications"),
+        ]);
+        this.examinations = reportsData.examinations || [];
+        this.examiners = reportsData.examiners || [];
+        this.notifications = notifsData.notifications || [];
+      });
+    },
+    async previewHtml() {
+      const monthParam = this.month ? `&month=${encodeURIComponent(this.month)}` : "";
+      try {
+        this.htmlPreview = await fetchTextWithAuth(`/api/admin/reports/monthly/preview?format=html${monthParam}`);
+      } catch (err) {
+        notify(err.message, "danger");
+      }
+    },
+    async downloadPdf() {
+      const monthParam = this.month ? `&month=${encodeURIComponent(this.month)}` : "";
+      try {
+        await downloadBlob(`/api/admin/reports/monthly/preview?format=pdf${monthParam}`, `monthly_report_${this.month || "current"}.pdf`);
+      } catch (err) {
+        notify(err.message, "danger");
+      }
+    },
+    async dispatchMonthlyEmail() {
+      try {
+        const data = await apiFetch("/api/admin/jobs/monthly-report", { method: "POST", body: { month: this.month } });
+        notify(`Queued (${data.task_id}).`, "success");
+        await this.loadReports();
+      } catch (err) {
+        notify(err.message, "danger");
+      }
+    },
+  },
+  template: `
+    <div>
+      <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+        <h3 class="fw-bold mb-0">Reports &amp; Notifications</h3>
+        <div class="d-flex flex-wrap gap-2">
+          <input v-model="month" type="month" class="form-control form-control-sm" style="width:160px" />
+          <button class="btn btn-sm btn-primary" @click="loadReports">Load</button>
+          <button class="btn btn-sm btn-outline-primary" @click="previewHtml">HTML</button>
+          <button class="btn btn-sm btn-outline-success" @click="downloadPdf">PDF</button>
+          <button class="btn btn-sm btn-success" @click="dispatchMonthlyEmail">Send Email</button>
+        </div>
+      </div>
+
+      <div v-if="htmlPreview" class="card border-primary shadow-sm mb-3">
+        <div class="card-header bg-white d-flex justify-content-between py-2">
+          <strong>Monthly HTML Report</strong>
+          <button type="button" class="btn-close" @click="htmlPreview = ''"></button>
+        </div>
+        <iframe :srcdoc="htmlPreview" style="width:100%;height:360px;border:0;"></iframe>
+      </div>
+
+      <div class="card border-0 shadow-sm mb-3">
+        <div class="table-responsive">
+          <table class="table table-hover mb-0 small">
+            <thead class="table-light"><tr><th>Examination</th><th>Status</th><th>Slots</th><th>Pending / Done</th><th>Avg Marks</th><th>Range</th></tr></thead>
+            <tbody>
+              <tr v-if="loading"><td colspan="6" class="text-center py-4 text-muted">Loading...</td></tr>
+              <tr v-else-if="!examinations.length"><td colspan="6" class="text-center py-4 text-muted">No records.</td></tr>
+              <tr v-else v-for="e in examinations" :key="e.id">
+                <td><strong>{{ e.title }}</strong> <span class="badge text-bg-light border text-dark">{{ e.course_code }}</span></td>
+                <td><span class="badge" :class="statusBadge(e.status)">{{ e.status }}</span></td>
+                <td>{{ e.total_slots }}</td>
+                <td>{{ e.pending_bookings }} / {{ e.completed_bookings }}</td>
+                <td>{{ e.avg_marks !== null ? e.avg_marks + ' / ' + e.max_marks : '-' }}</td>
+                <td>{{ e.lowest_marks !== null ? e.lowest_marks + ' - ' + e.highest_marks : '-' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="row g-3">
+        <div class="col-lg-5">
+          <div class="card border-0 shadow-sm">
+            <div class="card-header bg-white py-2 fw-bold small">Active Examiners</div>
+            <table class="table table-sm mb-0 small">
+              <thead class="table-light"><tr><th>Name</th><th>Slots</th><th>Evals</th></tr></thead>
+              <tbody>
+                <tr v-for="ex in examiners" :key="ex.id"><td>{{ ex.name }}</td><td>{{ ex.slots_created }}</td><td>{{ ex.evaluations_completed }}</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="col-lg-7">
+          <div class="card border-0 shadow-sm">
+            <div class="card-header bg-white py-2 fw-bold small">Notification Logs</div>
+            <table class="table table-sm mb-0 small">
+              <thead class="table-light"><tr><th>Channel</th><th>Recipient</th><th>Subject</th><th>Status</th></tr></thead>
+              <tbody>
+                <tr v-for="n in notifications" :key="n.id">
+                  <td>{{ n.channel }}</td><td>{{ n.recipient }}</td><td>{{ n.subject }}</td>
+                  <td><span class="badge" :class="statusBadge(n.status)">{{ n.status }}</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  `,
+};

@@ -1079,3 +1079,91 @@ def reschedule_booking(booking_id):
 
     invalidate_exam_caches()
     return jsonify({"message": "Booking rescheduled successfully."}), 200
+
+
+@admin_bp.route("/reports", methods=["GET"])
+@role_required("Admin")
+def reports():
+    month = request.args.get("month", "").strip()
+    date_filter = " WHERE substr(s.slot_date, 1, 7) = ?" if len(month) == 7 else ""
+    params = (month,) if len(month) == 7 else ()
+
+    with open_db() as conn:
+        exam_rows = conn.execute(
+            f"""
+            SELECT e.id, e.title, e.exam_type, e.status, e.max_marks, e.exam_date, e.results_published, c.course_code, c.course_name,
+                   COUNT(DISTINCT s.id) AS total_slots,
+                   COUNT(DISTINCT CASE WHEN b.status = 'Booked' THEN b.id END) AS pending_bookings,
+                   COUNT(DISTINCT CASE WHEN b.status = 'Completed' THEN b.id END) AS completed_bookings,
+                   COUNT(DISTINCT CASE WHEN b.status = 'Cancelled' THEN b.id END) AS cancelled_bookings,
+                   ROUND(AVG(ev.total_marks), 2) AS avg_marks, MAX(ev.total_marks) AS highest_marks, MIN(ev.total_marks) AS lowest_marks
+            FROM examinations e JOIN courses c ON e.course_id = c.id LEFT JOIN examination_slots s ON s.examination_id = e.id
+            LEFT JOIN bookings b ON b.slot_id = s.id LEFT JOIN evaluations ev ON ev.booking_id = b.id
+            {date_filter} GROUP BY e.id ORDER BY e.id DESC
+            """,
+            params,
+        ).fetchall()
+        examiner_rows = conn.execute(
+            """
+            SELECT u.id, u.name, u.email, ep.department, COUNT(DISTINCT s.id) AS slots_created, COUNT(DISTINCT ev.id) AS evaluations_completed
+            FROM users u LEFT JOIN examiner_profiles ep ON u.id = ep.user_id LEFT JOIN examination_slots s ON s.examiner_id = u.id
+            LEFT JOIN evaluations ev ON ev.examiner_id = u.id WHERE u.role = 'Examiner' GROUP BY u.id ORDER BY evaluations_completed DESC, slots_created DESC
+            """
+        ).fetchall()
+
+    return jsonify({"month": month or "all", "examinations": [dict(r) for r in exam_rows], "examiners": [dict(r) for r in examiner_rows]}), 200
+
+
+@admin_bp.route("/reports/monthly/preview", methods=["GET"])
+@role_required("Admin")
+def monthly_report_preview():
+    month = request.args.get("month", "").strip() or None
+    output_format = request.args.get("format", "json").strip().lower()
+    report_data = generate_monthly_report_data(month)
+
+    if output_format == "html":
+        resp = make_response(render_monthly_report_html(report_data), 200)
+        resp.headers["Content-Type"] = "text/html; charset=utf-8"
+        return resp
+    if output_format == "pdf":
+        return send_file(io.BytesIO(render_monthly_report_pdf(report_data)), mimetype="application/pdf", as_attachment=True, download_name=f"monthly_report_{report_data['month']}.pdf")
+    return jsonify({"report": report_data}), 200
+
+
+@admin_bp.route("/notifications", methods=["GET"])
+@role_required("Admin")
+def list_notifications():
+    with open_db() as conn:
+        rows = conn.execute("SELECT * FROM notification_logs ORDER BY id DESC LIMIT 50").fetchall()
+    return jsonify({"notifications": [dict(row) for row in rows]}), 200
+
+
+@admin_bp.route("/jobs/daily-reminders", methods=["POST"])
+@role_required("Admin")
+def trigger_daily_reminders():
+    from tasks import send_daily_exam_reminders
+    days = parse_int((request.get_json(silent=True) or {}).get("days_ahead", 7), minimum=0) or 7
+    task_result = send_daily_exam_reminders.apply_async(args=[days])
+    return jsonify({"message": "Daily examination reminder job queued.", "task_id": task_result.id}), 202
+
+
+@admin_bp.route("/jobs/monthly-report", methods=["POST"])
+@role_required("Admin")
+def trigger_monthly_report():
+    from tasks import send_monthly_admin_report
+    month = str((request.get_json(silent=True) or {}).get("month", "")).strip() or None
+    task_result = send_monthly_admin_report.apply_async(args=[month])
+    return jsonify({"message": "Monthly examination report job queued.", "task_id": task_result.id}), 202
+
+
+@admin_bp.route("/jobs/<task_id>/status", methods=["GET"])
+@role_required("Admin")
+def celery_job_status(task_id):
+    from celery_app import celery
+    res = celery.AsyncResult(task_id)
+    payload = {"task_id": task_id, "state": res.state}
+    if res.successful():
+        payload["result"] = res.result
+    elif res.failed():
+        payload["error"] = str(res.result)
+    return jsonify({"job": payload}), 200
