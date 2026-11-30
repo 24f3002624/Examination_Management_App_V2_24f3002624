@@ -7,6 +7,7 @@ from init_db import initialize_database
 from routes.admin import admin_bp
 from routes.auth import auth_bp
 from routes.examiner import examiner_bp
+from routes.student import student_bp
 
 
 def create_app(init_db=True):
@@ -20,6 +21,7 @@ def create_app(init_db=True):
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(examiner_bp)
+    app.register_blueprint(student_bp)
 
     @app.route("/")
     def index():
@@ -67,6 +69,7 @@ def create_app(init_db=True):
     def handle_404(err):
         if request.path.startswith("/api/"):
             return jsonify({"error": "API endpoint not found."}), 404
+        # Non-API 404s return the Vue SPA shell so client-side routes work on refresh
         return render_template("index.html"), 200
 
     @app.errorhandler(405)
